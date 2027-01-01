@@ -1,0 +1,1167 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>File Swap — P2P</title>
+
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      fontFamily: { sans: ['"Inter"', 'sans-serif'] },
+      colors: { brand: { 500: '#6366f1', 600: '#4f46e5' } },
+      animation: {
+        'float-up': 'floatUp 1.5s infinite ease-in-out',
+        'shake': 'shake 0.4s ease-in-out',
+      },
+      keyframes: {
+        floatUp: {
+          '0%,100%': { transform: 'translateY(0)', opacity: '0.7' },
+          '50%': { transform: 'translateY(-10px)', opacity: '1' },
+        },
+        shake: {
+          '0%,100%': { transform: 'translateX(0)' },
+          '25%': { transform: 'translateX(-6px)' },
+          '75%': { transform: 'translateX(6px)' },
+        }
+      }
+    }
+  }
+}
+</script>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+
+<style>
+  body {
+    background-color: #09090b;
+    background-image:
+      radial-gradient(at 0% 0%, rgba(99,102,241,0.18) 0px, transparent 50%),
+      radial-gradient(at 100% 100%, rgba(168,85,247,0.18) 0px, transparent 50%),
+      radial-gradient(at 50% 50%, rgba(236,72,153,0.06) 0px, transparent 60%);
+    background-attachment: fixed;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: contain;
+  }
+  .glass {
+    background: rgba(24,24,27,0.65);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1px solid rgba(255,255,255,0.08);
+  }
+  .glass-card {
+    background: rgba(39,39,42,0.7);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid rgba(255,255,255,0.12);
+    box-shadow: 0 25px 50px -12px rgba(0,0,0,0.5);
+  }
+  #swipe-card {
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: grab;
+    will-change: transform, opacity;
+  }
+  #swipe-card:active { cursor: grabbing; }
+
+  @keyframes catchPhoto {
+    0% { transform: translateY(-100vh) scale(0.75) rotate(-5deg); opacity: 0; }
+    70% { transform: translateY(15px) scale(1.03) rotate(1deg); opacity: 1; }
+    100% { transform: translateY(0) scale(1) rotate(0deg); opacity: 1; }
+  }
+  .animate-catch { animation: catchPhoto 0.65s cubic-bezier(0.22,1,0.36,1) forwards; }
+
+  #qrcode img { margin: 0 auto; border-radius: 0.75rem; padding: 8px; background: white; }
+
+  ::-webkit-scrollbar { width: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 10px; }
+
+  .progress-track { background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden; }
+  .progress-fill {
+    background: linear-gradient(90deg, #6366f1, #a855f7);
+    height: 100%;
+    width: 0%;
+    transition: width 0.15s linear;
+    border-radius: 999px;
+  }
+
+  .drop-active {
+    border-color: #6366f1 !important;
+    background: rgba(99,102,241,0.12) !important;
+  }
+</style>
+</head>
+<body class="text-zinc-100 min-h-screen flex flex-col font-sans overflow-x-hidden">
+
+<div id="toast-container" class="fixed top-4 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2 w-[90%] max-w-sm pointer-events-none"></div>
+
+<header class="glass sticky top-0 z-40 px-4 py-3 border-b border-white/10">
+  <div class="max-w-md mx-auto flex items-center justify-between">
+    <div class="flex items-center gap-2.5">
+      <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-500 to-purple-500 flex items-center justify-center shadow-lg shadow-indigo-500/25">
+        <i class="fa-solid fa-paper-plane text-white text-sm"></i>
+      </div>
+      <div>
+        <h1 class="font-bold text-lg leading-tight tracking-wide">File Swap</h1>
+        <p class="text-[11px] text-zinc-400">Two-Way P2P File Sharing</p>
+      </div>
+    </div>
+    <div id="status-badge" class="flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30 transition-all duration-300">
+      <span id="status-dot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+      <span id="status-text">Waiting...</span>
+    </div>
+  </div>
+</header>
+
+<main class="flex-1 w-full max-w-md mx-auto px-4 py-5 flex flex-col gap-5 pb-20">
+
+  <section id="connection-panel" class="glass rounded-3xl p-5 flex flex-col gap-4 transition-all duration-500">
+    <div class="flex flex-col items-center text-center gap-3">
+      <span class="text-xs font-medium text-zinc-400 uppercase tracking-wider">Your Room Code</span>
+      <div class="flex items-center gap-3">
+        <div id="my-room-code" class="text-4xl font-bold tracking-[0.2em] text-transparent bg-clip-text bg-gradient-to-r from-indigo-400 via-purple-300 to-pink-400 select-all">----</div>
+        <button onclick="copyRoomCode()" title="Copy code" class="w-10 h-10 rounded-xl bg-white/5 hover:bg-white/10 active:scale-95 transition flex items-center justify-center text-zinc-300 border border-white/10">
+          <i class="fa-regular fa-copy"></i>
+        </button>
+      </div>
+      <div id="qr-wrapper" class="bg-white/5 p-3 rounded-2xl border border-white/10 mt-1 hidden">
+        <div id="qrcode"></div>
+        <p class="text-[11px] text-zinc-400 mt-2">Scan with the other phone to connect</p>
+      </div>
+      <div class="flex gap-2">
+        <button id="toggle-qr-btn" onclick="toggleQR()" class="text-xs text-indigo-400 hover:text-indigo-300 font-medium flex items-center gap-1.5 py-1 px-3 rounded-full bg-indigo-500/10 border border-indigo-500/20 transition">
+          <i class="fa-solid fa-qrcode"></i>
+          <span id="toggle-qr-text">Show QR Code</span>
+        </button>
+        <button onclick="shareLink()" class="text-xs text-indigo-400 hover:text-indigo-300 font-medium flex items-center gap-1.5 py-1 px-3 rounded-full bg-indigo-500/10 border border-indigo-500/20 transition">
+          <i class="fa-solid fa-share-nodes"></i>
+          <span>Share Link</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="relative flex py-1 items-center">
+      <div class="flex-grow border-t border-white/10"></div>
+      <span class="flex-shrink mx-3 text-xs text-zinc-500">OR</span>
+      <div class="flex-grow border-t border-white/10"></div>
+    </div>
+
+    <form id="connect-form" onsubmit="handleConnect(event)" class="flex gap-2">
+      <input type="tel" id="peer-code-input" maxlength="4" pattern="[0-9]{4}"
+        placeholder="Other phone's 4-digit code"
+        class="flex-1 bg-zinc-900/80 border border-white/15 rounded-2xl px-4 py-3 text-center text-lg font-semibold tracking-widest placeholder:text-xs placeholder:tracking-normal placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/25 transition" required>
+      <button type="submit" id="connect-btn"
+        class="px-5 py-3 rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 active:scale-95 text-white font-semibold text-sm shadow-lg shadow-indigo-500/25 transition flex items-center gap-2 whitespace-nowrap">
+        <span>Connect</span>
+        <i class="fa-solid fa-link text-xs"></i>
+      </button>
+    </form>
+  </section>
+
+  <div id="connected-banner" class="hidden glass rounded-2xl px-4 py-3 items-center justify-between border border-emerald-500/30 bg-emerald-500/10">
+    <div class="flex items-center gap-3">
+      <div class="w-8 h-8 rounded-full bg-emerald-500/20 flex items-center justify-center text-emerald-400">
+        <i class="fa-solid fa-mobile-screen-button"></i>
+      </div>
+      <div>
+        <p class="text-sm font-semibold text-emerald-300">Both Phones Connected (2-Way Swap)</p>
+        <p class="text-[11px] text-emerald-200/70">Code: <span id="connected-peer-code">----</span> • Auto-Save ON</p>
+      </div>
+    </div>
+    <button onclick="disconnectPeer()" class="text-xs px-3 py-1.5 rounded-xl bg-white/5 hover:bg-red-500/20 text-zinc-300 hover:text-red-300 border border-white/10 transition">
+      Disconnect
+    </button>
+  </div>
+
+  <section class="flex flex-col gap-3">
+    <input type="file" id="file-input" accept="*/*" multiple class="hidden">
+    <label for="file-input" id="drop-zone"
+      class="glass rounded-3xl p-6 border-2 border-dashed border-white/15 hover:border-indigo-500/50 active:scale-[0.98] transition cursor-pointer flex flex-col items-center justify-center text-center gap-3 group">
+      <div class="w-14 h-14 rounded-2xl bg-indigo-500/15 text-indigo-400 group-hover:bg-indigo-500 group-hover:text-white flex items-center justify-center text-2xl transition duration-300 shadow-inner">
+        <i class="fa-regular fa-images"></i>
+      </div>
+      <div>
+        <h2 class="font-semibold text-base text-zinc-100">Select Files to Swap (1–100+)</h2>
+        <p class="text-xs text-zinc-400 mt-0.5">Photos, videos, docs, ZIP — send in batch both ways</p>
+      </div>
+    </label>
+  </section>
+
+  <section id="swipe-deck-section" class="hidden flex-col items-center gap-4 my-2">
+    <div class="flex flex-col items-center animate-float-up text-indigo-300">
+      <i class="fa-solid fa-angles-up text-xl"></i>
+      <span class="text-xs font-medium tracking-wide mt-0.5">Swipe up to send ↑</span>
+    </div>
+
+    <div class="relative w-full max-w-[320px] h-[340px] flex items-center justify-center">
+      <div id="stack-bg-card" class="hidden absolute inset-0 rounded-3xl bg-zinc-800/80 border border-white/10 scale-95 -rotate-3 translate-y-3 -z-10 transition-all"></div>
+
+      <div id="swipe-card" class="glass-card relative w-full h-full rounded-3xl overflow-hidden flex flex-col shadow-2xl">
+        <img id="swipe-card-img" src="" alt="Selected File" class="w-full h-full object-cover pointer-events-none">
+        <div class="absolute inset-0 flex items-center justify-center bg-zinc-900/60 hidden" id="file-icon-overlay">
+          <i id="file-icon" class="fa-solid fa-file text-6xl text-indigo-400"></i>
+        </div>
+
+        <div class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/60 to-transparent p-4 flex items-end justify-between">
+          <div class="truncate pr-2">
+            <p id="swipe-card-name" class="text-xs font-medium text-white truncate">File</p>
+            <p id="swipe-card-size" class="text-[11px] text-indigo-300 font-medium"></p>
+            <p id="swipe-card-queue" class="text-[11px] text-zinc-300">1 file ready</p>
+          </div>
+          <button onclick="skipCurrentFile()" class="w-8 h-8 rounded-full bg-white/15 hover:bg-red-500/80 text-white flex items-center justify-center backdrop-blur-md transition" title="Skip file">
+            <i class="fa-solid fa-xmark text-sm"></i>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="w-full max-w-[320px] flex gap-2">
+      <button id="send-fallback-btn" onclick="triggerSendAnimationAndTransfer()"
+        class="flex-1 py-3.5 rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 active:scale-95 text-white font-semibold shadow-lg shadow-indigo-500/25 flex items-center justify-center gap-2 transition">
+        <i class="fa-solid fa-paper-plane"></i>
+        <span>Send Current</span>
+      </button>
+      <button id="send-all-btn" onclick="sendAllQueue()"
+        class="px-4 py-3.5 rounded-2xl bg-white/10 hover:bg-white/15 active:scale-95 text-indigo-200 font-semibold border border-white/15 flex items-center justify-center gap-1.5 transition whitespace-nowrap">
+        <i class="fa-solid fa-layer-group"></i>
+        <span>Send All</span>
+      </button>
+    </div>
+
+    <div id="send-progress-wrap" class="hidden w-full max-w-[320px] flex-col gap-1.5">
+      <div class="flex justify-between text-[11px] text-zinc-400">
+        <span id="send-progress-label">Sending...</span>
+        <span id="send-progress-pct">0%</span>
+      </div>
+      <div class="progress-track h-2">
+        <div id="send-progress-fill" class="progress-fill"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="received-section" class="hidden flex-col gap-3 mt-2">
+    <div class="flex items-center justify-between px-1">
+      <h3 class="font-semibold text-sm text-zinc-200 flex items-center gap-2">
+        <i class="fa-solid fa-inbox text-indigo-400"></i>
+        Received &amp; Auto-Saved (<span id="received-count">0</span>)
+      </h3>
+      <button onclick="clearReceived()" class="text-xs text-zinc-400 hover:text-zinc-200 transition">Clear All</button>
+    </div>
+    <div id="received-gallery" class="flex flex-col gap-4"></div>
+  </section>
+
+</main>
+
+<footer class="mt-auto py-4 text-center text-[11px] text-zinc-500 border-t border-white/5">
+  Direct P2P two-way transfer • Auto-saves to device storage • Never stored on a server
+</footer>
+
+<script>
+/* ============================================================
+   1. CONFIG & STATE
+   ============================================================ */
+const PEER_PREFIX = 'chhobi-swap-app-';
+const CHUNK_SIZE = 64 * 1024;        // 64KB per chunk
+const MAX_BUFFER = 1024 * 1024;      // 1MB backpressure threshold
+const IMAGE_MAX_DIM = 1280;
+const IMAGE_QUALITY = 0.78;
+const SWIPE_THRESHOLD = -110;
+const MAX_BATCH_FILES = 200;
+
+let peer = null;
+let conn = null;
+let myRoomCode = '';
+let qrCodeObj = null;
+
+let fileQueue = [];
+let isSending = false;
+let isBatchSending = false;
+let receivedCount = 0;
+let isDemoMode = false;
+
+let isDragging = false;
+let startY = 0;
+let currentY = 0;
+
+let incoming = null; // { name, mime, size, totalChunks, chunks, receivedChunks, ... }
+
+/* ============================================================
+   2. DOM HELPERS
+   ============================================================ */
+const $ = (id) => document.getElementById(id);
+
+const statusBadge = $('status-badge');
+const statusDot = $('status-dot');
+const statusText = $('status-text');
+const myRoomCodeEl = $('my-room-code');
+const qrWrapper = $('qr-wrapper');
+const toggleQrText = $('toggle-qr-text');
+const connectionPanel = $('connection-panel');
+const connectedBanner = $('connected-banner');
+const connectedPeerCodeEl = $('connected-peer-code');
+const peerCodeInput = $('peer-code-input');
+const connectBtn = $('connect-btn');
+
+const fileInput = $('file-input');
+const dropZone = $('drop-zone');
+const swipeDeckSection = $('swipe-deck-section');
+const swipeCard = $('swipe-card');
+const swipeCardImg = $('swipe-card-img');
+const swipeCardName = $('swipe-card-name');
+const swipeCardSize = $('swipe-card-size');
+const swipeCardQueue = $('swipe-card-queue');
+const stackBgCard = $('stack-bg-card');
+const fileIconOverlay = $('file-icon-overlay');
+const fileIcon = $('file-icon');
+
+const sendProgressWrap = $('send-progress-wrap');
+const sendProgressFill = $('send-progress-fill');
+const sendProgressPct = $('send-progress-pct');
+const sendProgressLabel = $('send-progress-label');
+
+const receivedSection = $('received-section');
+const receivedGallery = $('received-gallery');
+const receivedCountEl = $('received-count');
+
+/* ============================================================
+   3. UTILITIES
+   ============================================================ */
+function showToast(message, type = 'info') {
+  const container = $('toast-container');
+  const toast = document.createElement('div');
+  let bgClass = 'bg-zinc-800/95 border-white/15 text-zinc-100';
+  let icon = 'fa-circle-info text-indigo-400';
+  if (type === 'success') { bgClass = 'bg-emerald-950/90 border-emerald-500/40 text-emerald-200'; icon = 'fa-circle-check text-emerald-400'; }
+  else if (type === 'error') { bgClass = 'bg-red-950/90 border-red-500/40 text-red-200'; icon = 'fa-triangle-exclamation text-red-400'; }
+  else if (type === 'warning') { bgClass = 'bg-amber-950/90 border-amber-500/40 text-amber-200'; icon = 'fa-bell text-amber-400'; }
+
+  toast.className = `flex items-center gap-3 px-4 py-3 rounded-2xl border backdrop-blur-md shadow-xl text-sm font-medium transition-all duration-300 transform -translate-y-4 opacity-0 ${bgClass}`;
+  toast.innerHTML = `<i class="fa-solid ${icon} text-base"></i><span>${message}</span>`;
+  container.appendChild(toast);
+  requestAnimationFrame(() => toast.classList.remove('-translate-y-4', 'opacity-0'));
+  setTimeout(() => {
+    toast.classList.add('-translate-y-4', 'opacity-0');
+    setTimeout(() => toast.remove(), 300);
+  }, 3500);
+}
+
+function beep(freq = 880, dur = 80) {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.frequency.value = freq;
+    osc.type = 'sine';
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + dur / 1000);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + dur / 1000);
+  } catch (e) {}
+}
+
+function vibrate(pattern = [50]) {
+  if (navigator.vibrate) navigator.vibrate(pattern);
+}
+
+function formatBytes(bytes) {
+  if (!bytes) return '0 B';
+  const k = 1024;
+  const sizes = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return (bytes / Math.pow(k, i)).toFixed(i ? 1 : 0) + ' ' + sizes[i];
+}
+
+function formatTime() {
+  return new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+}
+
+function blobToDataURL(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+function fileIconFor(name, type) {
+  const n = (name || '').toLowerCase();
+  if (type && type.startsWith('image/')) return 'fa-image';
+  if (type && type.startsWith('video/')) return 'fa-video';
+  if (type && type.startsWith('audio/')) return 'fa-music';
+  if (n.endsWith('.pdf')) return 'fa-file-pdf';
+  if (n.endsWith('.zip') || n.endsWith('.rar') || n.endsWith('.7z')) return 'fa-file-zipper';
+  if (n.endsWith('.doc') || n.endsWith('.docx')) return 'fa-file-word';
+  if (n.endsWith('.xls') || n.endsWith('.xlsx')) return 'fa-file-excel';
+  if (n.endsWith('.txt')) return 'fa-file-lines';
+  return 'fa-file';
+}
+
+function autoSaveToStorage(dataUrlOrBlob, filename) {
+  try {
+    const a = document.createElement('a');
+    let objectUrl = '';
+    if (dataUrlOrBlob instanceof Blob) {
+      objectUrl = URL.createObjectURL(dataUrlOrBlob);
+      a.href = objectUrl;
+    } else {
+      a.href = dataUrlOrBlob;
+    }
+    a.download = filename || `file-${Date.now()}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    if (objectUrl) {
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 4000);
+    }
+  } catch (e) {
+    console.error('Auto-save failed:', e);
+  }
+}
+
+/* ============================================================
+   4. PEERJS INIT & CONNECTION
+   ============================================================ */
+function generateRoomCode() {
+  return Math.floor(1000 + Math.random() * 9000).toString();
+}
+
+function initPeer() {
+  myRoomCode = generateRoomCode();
+  myRoomCodeEl.textContent = myRoomCode;
+  generateQRCode(myRoomCode);
+
+  try {
+    peer = new Peer(PEER_PREFIX + myRoomCode, { debug: 1 });
+
+    peer.on('open', () => {
+      checkURLParamsForAutoConnect();
+    });
+
+    peer.on('connection', (incomingConn) => {
+      if (conn && conn.open) {
+        incomingConn.close();
+        return;
+      }
+      setupConnection(incomingConn);
+      showToast('Another phone connected to your room!', 'success');
+    });
+
+    peer.on('error', (err) => {
+      console.error('PeerJS Error:', err);
+      if (err.type === 'unavailable-id') {
+        peer.destroy();
+        initPeer();
+      } else if (err.type === 'peer-unavailable') {
+        showToast('Room code not found. Enter a valid 4-digit code.', 'error');
+        resetConnectButton();
+      } else {
+        enableDemoMode('WebSocket blocked in preview. Demo mode enabled.');
+      }
+    });
+  } catch (e) {
+    enableDemoMode('WebSocket blocked in preview. Demo mode enabled.');
+  }
+}
+
+function enableDemoMode(reason) {
+  isDemoMode = true;
+  resetConnectButton();
+  showToast(reason, 'warning');
+}
+
+function generateQRCode(code) {
+  const qrContainer = $('qrcode');
+  qrContainer.innerHTML = '';
+  const baseUrl = window.location.href.split('?')[0];
+  const connectUrl = `${baseUrl}?room=${code}`;
+  qrCodeObj = new QRCode(qrContainer, {
+    text: connectUrl,
+    width: 150,
+    height: 150,
+    colorDark: "#000000",
+    colorLight: "#ffffff",
+    correctLevel: QRCode.CorrectLevel.H
+  });
+}
+
+function checkURLParamsForAutoConnect() {
+  const params = new URLSearchParams(window.location.search);
+  const targetRoom = params.get('room');
+  if (targetRoom && /^\d{4}$/.test(targetRoom) && targetRoom !== myRoomCode) {
+    peerCodeInput.value = targetRoom;
+    showToast(`Connecting to room ${targetRoom} from QR...`, 'info');
+    connectToPeer(targetRoom);
+  }
+}
+
+function handleConnect(e) {
+  e.preventDefault();
+  const targetCode = peerCodeInput.value.trim();
+  if (!/^\d{4}$/.test(targetCode)) {
+    showToast('Please enter a valid 4-digit code.', 'warning');
+    return;
+  }
+  if (targetCode === myRoomCode) {
+    showToast('You cannot connect to your own room code!', 'warning');
+    return;
+  }
+  connectToPeer(targetCode);
+}
+
+function connectToPeer(targetCode) {
+  if (isDemoMode || !peer) {
+    connectBtn.disabled = true;
+    connectBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>Connecting...</span>`;
+    setTimeout(() => {
+      updateUIStatus(true, targetCode + ' (Demo)');
+      resetConnectButton();
+      showToast('Connected in Demo Mode! Test multi-file swap.', 'success');
+    }, 800);
+    return;
+  }
+
+  connectBtn.disabled = true;
+  connectBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>Connecting...</span>`;
+  const outgoingConn = peer.connect(PEER_PREFIX + targetCode, { reliable: true });
+  setupConnection(outgoingConn);
+}
+
+function resetConnectButton() {
+  connectBtn.disabled = false;
+  connectBtn.innerHTML = `<span>Connect</span><i class="fa-solid fa-link text-xs"></i>`;
+}
+
+function setupConnection(connection) {
+  conn = connection;
+
+  conn.on('open', () => {
+    const remoteCode = conn.peer.replace(PEER_PREFIX, '');
+    updateUIStatus(true, remoteCode);
+    resetConnectButton();
+    showToast('Connected! Both phones can swap files now.', 'success');
+    beep(880, 100);
+    vibrate([40, 30, 40]);
+  });
+
+  conn.on('data', (data) => {
+    if (!data || typeof data !== 'object') return;
+    if (data.type === 'file-meta') onFileMeta(data);
+    else if (data.type === 'file-chunk') onFileChunk(data);
+    else if (data.type === 'file-done') onFileDone(data);
+  });
+
+  conn.on('close', () => {
+    updateUIStatus(false);
+    showToast('Connection closed.', 'warning');
+    conn = null;
+    incoming = null;
+  });
+
+  conn.on('error', (err) => {
+    console.error('Connection Error:', err);
+    showToast('Data transfer error occurred.', 'error');
+  });
+}
+
+function disconnectPeer() {
+  if (conn) { conn.close(); conn = null; }
+  updateUIStatus(false);
+  incoming = null;
+  isBatchSending = false;
+  if (isDemoMode) showToast('Demo connection disconnected.', 'info');
+}
+
+function updateUIStatus(isConnected, remoteCode = '') {
+  if (isConnected) {
+    statusBadge.className = 'flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 transition-all duration-300';
+    statusDot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+    statusText.textContent = 'Connected';
+    connectionPanel.classList.add('hidden');
+    connectedBanner.classList.remove('hidden');
+    connectedBanner.classList.add('flex');
+    connectedPeerCodeEl.textContent = remoteCode;
+  } else {
+    statusBadge.className = 'flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30 transition-all duration-300';
+    statusDot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-pulse';
+    statusText.textContent = 'Waiting...';
+    connectionPanel.classList.remove('hidden');
+    connectedBanner.classList.add('hidden');
+    connectedBanner.classList.remove('flex');
+  }
+}
+
+function toggleQR() {
+  const isHidden = qrWrapper.classList.contains('hidden');
+  if (isHidden) {
+    qrWrapper.classList.remove('hidden');
+    toggleQrText.textContent = 'Hide QR Code';
+  } else {
+    qrWrapper.classList.add('hidden');
+    toggleQrText.textContent = 'Show QR Code';
+  }
+}
+
+function copyRoomCode() {
+  const tempInput = document.createElement('input');
+  tempInput.value = myRoomCode;
+  document.body.appendChild(tempInput);
+  tempInput.select();
+  try { document.execCommand('copy'); showToast('Room code copied!', 'success'); }
+  catch (err) { showToast('Could not copy code.', 'error'); }
+  document.body.removeChild(tempInput);
+}
+
+function shareLink() {
+  const baseUrl = window.location.href.split('?')[0];
+  const link = `${baseUrl}?room=${myRoomCode}`;
+  if (navigator.share) {
+    navigator.share({ title: 'File Swap', text: `Room Code: ${myRoomCode}`, url: link }).catch(() => {});
+  } else {
+    const tempInput = document.createElement('input');
+    tempInput.value = link;
+    document.body.appendChild(tempInput);
+    tempInput.select();
+    try { document.execCommand('copy'); showToast('Link copied!', 'success'); }
+    catch (err) { showToast('Could not copy link.', 'error'); }
+    document.body.removeChild(tempInput);
+  }
+}
+
+/* ============================================================
+   5. FILE SELECTION (input + drag-drop, up to 100+ files)
+   ============================================================ */
+function enqueueFiles(files) {
+  if (!files.length) return;
+  const availableSlots = Math.max(0, MAX_BATCH_FILES - fileQueue.length);
+  const toAdd = files.slice(0, availableSlots);
+  toAdd.forEach(file => fileQueue.push(file));
+  if (files.length > availableSlots) {
+    showToast(`Added ${toAdd.length} files (max ${MAX_BATCH_FILES} in queue).`, 'warning');
+  } else if (files.length > 1) {
+    showToast(`${files.length} files queued for swap!`, 'info');
+  }
+  renderActiveCard();
+}
+
+fileInput.addEventListener('change', (e) => {
+  const files = Array.from(e.target.files || []);
+  fileInput.value = '';
+  enqueueFiles(files);
+});
+
+['dragenter', 'dragover'].forEach(evt => {
+  dropZone.addEventListener(evt, (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dropZone.classList.add('drop-active');
+  });
+});
+['dragleave', 'drop'].forEach(evt => {
+  dropZone.addEventListener(evt, (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dropZone.classList.remove('drop-active');
+  });
+});
+dropZone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  const files = Array.from(e.dataTransfer.files || []);
+  enqueueFiles(files);
+});
+
+function renderActiveCard() {
+  if (fileQueue.length === 0) {
+    swipeDeckSection.classList.add('hidden');
+    swipeDeckSection.classList.remove('flex');
+    return;
+  }
+  swipeDeckSection.classList.remove('hidden');
+  swipeDeckSection.classList.add('flex');
+
+  const currentFile = fileQueue[0];
+  swipeCardName.textContent = currentFile.name || 'File';
+  swipeCardSize.textContent = formatBytes(currentFile.size);
+  swipeCardQueue.textContent = fileQueue.length > 1
+    ? `${fileQueue.length} files queued (1–100+ batch ready)`
+    : '1 file ready';
+
+  if (currentFile.type && currentFile.type.startsWith('image/')) {
+    const objectUrl = URL.createObjectURL(currentFile);
+    swipeCardImg.src = objectUrl;
+    swipeCardImg.style.display = 'block';
+    fileIconOverlay.classList.add('hidden');
+  } else {
+    swipeCardImg.style.display = 'none';
+    fileIconOverlay.classList.remove('hidden');
+    fileIcon.className = `fa-solid ${fileIconFor(currentFile.name, currentFile.type)} text-6xl text-indigo-400`;
+  }
+
+  if (fileQueue.length > 1) stackBgCard.classList.remove('hidden');
+  else stackBgCard.classList.add('hidden');
+
+  swipeCard.style.transition = 'none';
+  swipeCard.style.transform = 'translateY(0px) scale(1)';
+  swipeCard.style.opacity = '1';
+}
+
+function skipCurrentFile() {
+  fileQueue.shift();
+  renderActiveCard();
+}
+
+/* ============================================================
+   6. SWIPE GESTURE
+   ============================================================ */
+swipeCard.addEventListener('touchstart', onDragStart, { passive: true });
+swipeCard.addEventListener('touchmove', onDragMove, { passive: false });
+swipeCard.addEventListener('touchend', onDragEnd);
+swipeCard.addEventListener('mousedown', onDragStart);
+window.addEventListener('mousemove', onDragMove);
+window.addEventListener('mouseup', onDragEnd);
+
+function onDragStart(e) {
+  if (isSending || fileQueue.length === 0) return;
+  isDragging = true;
+  startY = e.type.includes('mouse') ? e.clientY : e.touches[0].clientY;
+  swipeCard.style.transition = 'none';
+}
+function onDragMove(e) {
+  if (!isDragging) return;
+  const y = e.type.includes('mouse') ? e.clientY : e.touches[0].clientY;
+  currentY = y - startY;
+  if (currentY < 0) {
+    if (e.cancelable) e.preventDefault();
+    const opacity = Math.max(0.25, 1 + currentY / 350);
+    const scale = Math.max(0.85, 1 + currentY / 1000);
+    swipeCard.style.transform = `translateY(${currentY}px) scale(${scale})`;
+    swipeCard.style.opacity = opacity;
+  }
+}
+function onDragEnd() {
+  if (!isDragging) return;
+  isDragging = false;
+  if (currentY < SWIPE_THRESHOLD) {
+    if (fileQueue.length > 1) sendAllQueue();
+    else triggerSendAnimationAndTransfer();
+  } else {
+    swipeCard.style.transition = 'transform 0.3s cubic-bezier(0.22,1,0.36,1), opacity 0.3s';
+    swipeCard.style.transform = 'translateY(0px) scale(1)';
+    swipeCard.style.opacity = '1';
+  }
+  currentY = 0;
+}
+
+/* ============================================================
+   7. IMAGE COMPRESSION (only for images)
+   ============================================================ */
+function compressImage(file, maxWidth = IMAGE_MAX_DIM, quality = IMAGE_QUALITY) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.readAsDataURL(file);
+    reader.onload = (event) => {
+      const img = new Image();
+      img.src = event.target.result;
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        let width = img.width, height = img.height;
+        if (width > maxWidth) {
+          height = Math.round((height * maxWidth) / width);
+          width = maxWidth;
+        }
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+        canvas.toBlob((blob) => {
+          if (blob) resolve(blob);
+          else reject(new Error('Compression failed'));
+        }, 'image/jpeg', quality);
+      };
+      img.onerror = reject;
+    };
+    reader.onerror = reject;
+  });
+}
+
+/* ============================================================
+   8. SEND — CHUNKED STREAMING & BATCH QUEUE
+   ============================================================ */
+function waitForBuffer() {
+  return new Promise((resolve) => {
+    const check = () => {
+      if (!conn || !conn.open) return resolve();
+      if (!conn.dataChannel || conn.dataChannel.bufferedAmount < MAX_BUFFER) return resolve();
+      setTimeout(check, 30);
+    };
+    check();
+  });
+}
+
+async function sendAllQueue() {
+  if (isSending || fileQueue.length === 0) return;
+  isBatchSending = true;
+  const totalFiles = fileQueue.length;
+  let sentCount = 0;
+
+  while (fileQueue.length > 0) {
+    sentCount++;
+    const ok = await triggerSendAnimationAndTransfer(sentCount, totalFiles);
+    if (!ok) break;
+    await new Promise(r => setTimeout(r, 180));
+  }
+
+  isBatchSending = false;
+  if (sentCount > 0) {
+    showToast(`Batch complete: ${sentCount} file(s) sent!`, 'success');
+  }
+}
+
+async function triggerSendAnimationAndTransfer(batchIndex = 1, batchTotal = 1) {
+  const isConnected = (conn && conn.open) || (isDemoMode && !connectedBanner.classList.contains('hidden'));
+  if (!isConnected) {
+    showToast('Connect to the other phone first!', 'warning');
+    swipeCard.style.transition = 'transform 0.3s ease, opacity 0.3s ease';
+    swipeCard.style.transform = 'translateY(0px) scale(1)';
+    swipeCard.style.opacity = '1';
+    vibrate([60, 40, 60]);
+    return false;
+  }
+  if (isSending || fileQueue.length === 0) return false;
+  isSending = true;
+
+  const fileToSend = fileQueue[0];
+
+  swipeCard.style.transition = 'transform 0.45s cubic-bezier(0.4,0,0.2,1), opacity 0.4s';
+  swipeCard.style.transform = 'translateY(-110vh) scale(0.75)';
+  swipeCard.style.opacity = '0';
+
+  try {
+    let blobToSend = fileToSend;
+    let sendName = fileToSend.name || `file-${Date.now()}`;
+    let sendType = fileToSend.type || 'application/octet-stream';
+
+    if (fileToSend.type && fileToSend.type.startsWith('image/') && fileToSend.size > 200 * 1024) {
+      try {
+        const compressed = await compressImage(fileToSend);
+        blobToSend = compressed;
+        sendType = 'image/jpeg';
+        sendName = sendName.replace(/\.[^.]+$/, '') + '.jpg';
+      } catch (e) { /* keep original */ }
+    }
+
+    sendProgressWrap.classList.remove('hidden');
+    sendProgressWrap.classList.add('flex');
+    sendProgressFill.style.width = '0%';
+    sendProgressPct.textContent = '0%';
+    sendProgressLabel.textContent = batchTotal > 1
+      ? `Sending (${batchIndex}/${batchTotal}): ${sendName}`
+      : `Sending: ${sendName}`;
+
+    if (isDemoMode) {
+      const steps = 12;
+      for (let i = 1; i <= steps; i++) {
+        await new Promise(r => setTimeout(r, 25));
+        const pct = Math.round((i / steps) * 100);
+        sendProgressFill.style.width = pct + '%';
+        sendProgressPct.textContent = pct + '%';
+      }
+      beep(880, 90);
+      vibrate([40, 30, 40]);
+
+      const dataUrl = await blobToDataURL(blobToSend);
+      autoSaveToStorage(blobToSend, sendName);
+      receiveFileCard({
+        name: sendName,
+        type: sendType,
+        size: blobToSend.size,
+        dataUrl,
+        timestamp: formatTime()
+      });
+    } else {
+      await sendFileInChunks(blobToSend, sendName, sendType, batchIndex, batchTotal);
+      beep(880, 90);
+      vibrate([40, 30, 40]);
+    }
+
+    fileQueue.shift();
+    isSending = false;
+    sendProgressWrap.classList.add('hidden');
+    sendProgressWrap.classList.remove('flex');
+    renderActiveCard();
+    return true;
+
+  } catch (err) {
+    console.error('Send error:', err);
+    showToast('Failed to send file.', 'error');
+    isSending = false;
+    isBatchSending = false;
+    sendProgressWrap.classList.add('hidden');
+    sendProgressWrap.classList.remove('flex');
+    swipeCard.style.transition = 'transform 0.3s ease, opacity 0.3s ease';
+    swipeCard.style.transform = 'translateY(0px) scale(1)';
+    swipeCard.style.opacity = '1';
+    return false;
+  }
+}
+
+async function sendFileInChunks(blob, name, type, batchIndex = 1, batchTotal = 1) {
+  const totalBytes = blob.size;
+  const totalChunks = Math.ceil(totalBytes / CHUNK_SIZE);
+
+  conn.send({
+    type: 'file-meta',
+    name,
+    mime: type,
+    size: totalBytes,
+    totalChunks,
+    timestamp: formatTime()
+  });
+
+  let offset = 0;
+  let sentBytes = 0;
+  let chunkIndex = 0;
+
+  while (offset < totalBytes) {
+    if (!conn || !conn.open) throw new Error('Connection lost');
+    await waitForBuffer();
+
+    const slice = blob.slice(offset, offset + CHUNK_SIZE);
+    const arrayBuffer = await slice.arrayBuffer();
+    const copy = new Uint8Array(arrayBuffer).slice().buffer;
+
+    conn.send({
+      type: 'file-chunk',
+      index: chunkIndex,
+      totalChunks,
+      buffer: copy
+    });
+
+    offset += CHUNK_SIZE;
+    sentBytes = Math.min(offset, totalBytes);
+    chunkIndex++;
+
+    const pct = Math.min(100, Math.round((sentBytes / totalBytes) * 100));
+    sendProgressFill.style.width = pct + '%';
+    sendProgressPct.textContent = pct + '%';
+    sendProgressLabel.textContent = batchTotal > 1
+      ? `(${batchIndex}/${batchTotal}) ${formatBytes(sentBytes)} / ${formatBytes(totalBytes)}`
+      : `Sending (${formatBytes(sentBytes)} / ${formatBytes(totalBytes)})`;
+
+    if (chunkIndex % 8 === 0) await new Promise(r => setTimeout(r, 0));
+  }
+
+  conn.send({ type: 'file-done', name, size: totalBytes });
+  if (!isBatchSending) showToast('File sent successfully!', 'success');
+}
+
+/* ============================================================
+   9. RECEIVE — CHUNK REASSEMBLY + AUTO-SAVE TO STORAGE
+   ============================================================ */
+function onFileMeta(meta) {
+  incoming = {
+    name: meta.name || 'file',
+    mime: meta.mime || 'application/octet-stream',
+    size: meta.size || 0,
+    totalChunks: meta.totalChunks || 0,
+    chunks: new Array(meta.totalChunks || 0),
+    receivedChunks: 0,
+    receivedBytes: 0,
+    timestamp: meta.timestamp || formatTime(),
+    progressEl: null
+  };
+
+  const card = document.createElement('div');
+  card.className = 'glass-card rounded-3xl overflow-hidden border border-indigo-500/30';
+  card.innerHTML = `
+    <div class="p-4 flex flex-col gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-indigo-500/15 text-indigo-400 flex items-center justify-center">
+          <i class="fa-solid fa-file-arrow-down"></i>
+        </div>
+        <div class="flex-1 min-w-0">
+          <p class="text-xs font-medium text-zinc-100 truncate">${meta.name || 'file'}</p>
+          <p class="text-[11px] text-zinc-400">Receiving &amp; auto-saving... <span class="recv-pct">0%</span></p>
+        </div>
+      </div>
+      <div class="progress-track h-2">
+        <div class="recv-fill progress-fill"></div>
+      </div>
+    </div>
+  `;
+  receivedGallery.prepend(card);
+  receivedSection.classList.remove('hidden');
+  receivedSection.classList.add('flex');
+
+  incoming.progressEl = {
+    card,
+    pct: card.querySelector('.recv-pct'),
+    fill: card.querySelector('.recv-fill')
+  };
+}
+
+function onFileChunk(msg) {
+  if (!incoming) return;
+  const idx = msg.index;
+  const buf = msg.buffer;
+  if (!buf) return;
+
+  incoming.chunks[idx] = buf;
+  incoming.receivedChunks++;
+  incoming.receivedBytes += buf.byteLength || 0;
+
+  const pct = incoming.totalChunks
+    ? Math.round((incoming.receivedChunks / incoming.totalChunks) * 100)
+    : 0;
+
+  if (incoming.progressEl) {
+    incoming.progressEl.fill.style.width = pct + '%';
+    incoming.progressEl.pct.textContent = pct + '%';
+  }
+}
+
+async function onFileDone() {
+  if (!incoming) return;
+  const inc = incoming;
+  incoming = null;
+
+  try {
+    const blob = new Blob(inc.chunks, { type: inc.mime });
+    // Directly auto-save into device storage without asking for download click
+    autoSaveToStorage(blob, inc.name);
+
+    const dataUrl = await blobToDataURL(blob);
+
+    if (inc.progressEl && inc.progressEl.card) inc.progressEl.card.remove();
+
+    receiveFileCard({
+      name: inc.name,
+      type: inc.mime,
+      size: blob.size,
+      dataUrl,
+      timestamp: inc.timestamp
+    });
+    beep(660, 90);
+    vibrate([40, 30, 40]);
+  } catch (e) {
+    console.error('Reassembly error:', e);
+    showToast('Failed to reassemble incoming file.', 'error');
+  }
+}
+
+/* ============================================================
+   10. RECEIVED FILE CARD
+   ============================================================ */
+function receiveFileCard({ name, type, size, dataUrl, timestamp }) {
+  receivedSection.classList.remove('hidden');
+  receivedSection.classList.add('flex');
+  receivedCount++;
+  receivedCountEl.textContent = String(receivedCount);
+
+  const isImage = type && type.startsWith('image/');
+  const card = document.createElement('div');
+  card.className = 'glass-card rounded-3xl overflow-hidden animate-catch border border-indigo-500/30';
+
+  let previewHtml = '';
+  if (isImage) {
+    previewHtml = `<img src="${dataUrl}" alt="Received" class="w-full max-h-[380px] object-cover bg-zinc-900">`;
+  } else {
+    const icon = fileIconFor(name, type || '');
+    previewHtml = `
+      <div class="w-full h-40 flex flex-col items-center justify-center bg-zinc-900/80 gap-2">
+        <i class="fa-solid ${icon} text-5xl text-indigo-400"></i>
+        <p class="text-xs text-zinc-400">${formatBytes(size)}</p>
+      </div>`;
+  }
+
+  card.innerHTML = `
+    <div class="relative">
+      ${previewHtml}
+      <span class="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-emerald-950/80 backdrop-blur-md text-[11px] text-emerald-300 font-medium border border-emerald-500/30">
+        <i class="fa-solid fa-check mr-1"></i> Auto-Saved • ${timestamp}
+      </span>
+    </div>
+    <div class="p-3.5 flex items-center justify-between gap-2">
+      <div class="min-w-0 flex-1">
+        <p class="text-xs font-medium text-zinc-200 truncate">${name}</p>
+        <p class="text-[11px] text-zinc-500">${formatBytes(size)}</p>
+      </div>
+      <div class="flex gap-1.5">
+        <button class="btn-save px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white text-xs font-semibold flex items-center gap-1.5 transition shadow-md shadow-indigo-500/20" title="Save again">
+          <i class="fa-solid fa-download"></i>
+        </button>
+        <button class="btn-copy px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 active:scale-95 text-zinc-300 text-xs font-semibold flex items-center gap-1.5 transition border border-white/10" title="Copy">
+          <i class="fa-regular fa-copy"></i>
+        </button>
+        <button class="btn-del px-3 py-2 rounded-xl bg-white/5 hover:bg-red-500/20 active:scale-95 text-zinc-300 hover:text-red-300 text-xs font-semibold flex items-center gap-1.5 transition border border-white/10" title="Remove">
+          <i class="fa-regular fa-trash-can"></i>
+        </button>
+      </div>
+    </div>
+  `;
+
+  card.querySelector('.btn-save').addEventListener('click', () => {
+    autoSaveToStorage(dataUrl, name || 'file');
+  });
+
+  card.querySelector('.btn-copy').addEventListener('click', async () => {
+    try {
+      if (isImage && window.ClipboardItem) {
+        const resp = await fetch(dataUrl);
+        const b = await resp.blob();
+        await navigator.clipboard.write([new ClipboardItem({ [b.type]: b })]);
+        showToast('Image copied to clipboard!', 'success');
+      } else {
+        const tmp = document.createElement('input');
+        tmp.value = dataUrl;
+        document.body.appendChild(tmp);
+        tmp.select();
+        document.execCommand('copy');
+        document.body.removeChild(tmp);
+        showToast('Data copied!', 'success');
+      }
+    } catch (e) {
+      showToast('Could not copy.', 'error');
+    }
+  });
+
+  card.querySelector('.btn-del').addEventListener('click', () => {
+    card.remove();
+    receivedCount = Math.max(0, receivedCount - 1);
+    receivedCountEl.textContent = String(receivedCount);
+    if (receivedGallery.children.length === 0) {
+      receivedSection.classList.add('hidden');
+      receivedSection.classList.remove('flex');
+    }
+  });
+
+  receivedGallery.prepend(card);
+  showToast(`Auto-saved: ${name}`, 'success');
+}
+
+function clearReceived() {
+  receivedGallery.innerHTML = '';
+  receivedCount = 0;
+  receivedCountEl.textContent = '0';
+  receivedSection.classList.add('hidden');
+  receivedSection.classList.remove('flex');
+}
+
+/* ============================================================
+   11. BOOT
+   ============================================================ */
+window.addEventListener('DOMContentLoaded', initPeer);
+</script>
+</body>
+</html>
