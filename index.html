@@ -184,23 +184,23 @@ tailwind.config = {
   </div>
 
   <section class="flex flex-col gap-3">
-    <input type="file" id="file-input" accept="image/*,video/*,.pdf,.zip,.rar,.7z,.doc,.docx,.xls,.xlsx,.txt" multiple class="hidden">
+    <input type="file" id="file-input" accept="*/*" multiple class="hidden">
     <input type="file" id="folder-input" webkitdirectory directory multiple class="hidden">
 
     <div id="drop-zone"
       class="glass rounded-3xl p-5 border-2 border-dashed border-white/15 hover:border-indigo-500/50 transition flex flex-col items-center justify-center text-center gap-3 group">
-      <div class="w-13 h-13 p-3.5 rounded-2xl bg-indigo-500/15 text-indigo-400 flex items-center justify-center text-2xl shadow-inner">
-        <i class="fa-regular fa-images"></i>
+      <div class="p-3.5 rounded-2xl bg-indigo-500/15 text-indigo-400 flex items-center justify-center text-2xl shadow-inner">
+        <i class="fa-solid fa-cloud-arrow-up"></i>
       </div>
       <div>
-        <h2 class="font-semibold text-base text-zinc-100">Select Files to Swap (1–200+)</h2>
-        <p class="text-xs text-zinc-400 mt-0.5">Long-press in gallery on Android/iOS or pick a folder</p>
+        <h2 class="font-semibold text-base text-zinc-100">Select Any Files to Swap (1–200+)</h2>
+        <p class="text-xs text-zinc-400 mt-0.5">Photos, videos, ZIP, PDF, docs — multi-select or folder</p>
       </div>
       <div class="flex flex-wrap justify-center gap-2 w-full mt-1">
-        <button type="button" onclick="openMultiPicker()"
+        <button type="button" onclick="openAnyFilesPicker()"
           class="flex-1 min-w-[140px] py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition">
-          <i class="fa-solid fa-images"></i>
-          <span>Multi Files / Photos</span>
+          <i class="fa-solid fa-files"></i>
+          <span>Select Files</span>
         </button>
         <button type="button" onclick="openFolderPicker()"
           class="py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 active:scale-95 text-zinc-200 text-xs font-semibold flex items-center justify-center gap-1.5 border border-white/15 transition">
@@ -304,7 +304,8 @@ let isDragging = false;
 let startY = 0;
 let currentY = 0;
 
-let incoming = null;
+const incomingMap = new Map();
+let autoSaveQueue = Promise.resolve();
 
 const $ = (id) => document.getElementById(id);
 
@@ -342,7 +343,8 @@ const receivedSection = $('received-section');
 const receivedGallery = $('received-gallery');
 const receivedCountEl = $('received-count');
 
-function openMultiPicker() {
+function openAnyFilesPicker() {
+  fileInput.setAttribute('accept', '*/*');
   fileInput.setAttribute('multiple', 'multiple');
   fileInput.value = '';
   fileInput.click();
@@ -428,26 +430,33 @@ function fileIconFor(name, type) {
   return 'fa-file';
 }
 
-function autoSaveToStorage(dataUrlOrBlob, filename) {
-  try {
-    const a = document.createElement('a');
-    let objectUrl = '';
-    if (dataUrlOrBlob instanceof Blob) {
-      objectUrl = URL.createObjectURL(dataUrlOrBlob);
-      a.href = objectUrl;
-    } else {
-      a.href = dataUrlOrBlob;
-    }
-    a.download = filename || `file-${Date.now()}`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    if (objectUrl) {
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 4000);
-    }
-  } catch (e) {
-    console.error('Auto-save failed:', e);
+function triggerDownload(dataUrlOrBlob, filename) {
+  const a = document.createElement('a');
+  let objectUrl = '';
+  if (dataUrlOrBlob instanceof Blob) {
+    objectUrl = URL.createObjectURL(dataUrlOrBlob);
+    a.href = objectUrl;
+  } else {
+    a.href = dataUrlOrBlob;
   }
+  a.download = filename || `file-${Date.now()}`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  if (objectUrl) {
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 4000);
+  }
+}
+
+function queueAutoSave(blob, filename) {
+  autoSaveQueue = autoSaveQueue.then(async () => {
+    try {
+      triggerDownload(blob, filename);
+    } catch (e) {
+      console.error('Auto-save failed:', e);
+    }
+    await new Promise((r) => setTimeout(r, 350));
+  });
 }
 
 function generateRoomCode() {
@@ -583,7 +592,7 @@ function setupConnection(connection) {
     updateUIStatus(false);
     showToast('Connection closed.', 'warning');
     conn = null;
-    incoming = null;
+    incomingMap.clear();
   });
 
   conn.on('error', (err) => {
@@ -595,7 +604,7 @@ function setupConnection(connection) {
 function disconnectPeer() {
   if (conn) { conn.close(); conn = null; }
   updateUIStatus(false);
-  incoming = null;
+  incomingMap.clear();
   isBatchSending = false;
   if (isDemoMode) showToast('Demo connection disconnected.', 'info');
 }
@@ -714,7 +723,7 @@ function renderActiveCard() {
   swipeCardName.textContent = currentFile.name || 'File';
   swipeCardSize.textContent = formatBytes(currentFile.size);
   swipeCardQueue.textContent = fileQueue.length > 1
-    ? `${fileQueue.length} files queued (1–200 batch ready)`
+    ? `${fileQueue.length} files queued (batch ready)`
     : '1 file ready';
 
   if (currentFile.type && currentFile.type.startsWith('image/')) {
@@ -891,8 +900,8 @@ async function triggerSendAnimationAndTransfer(batchIndex = 1, batchTotal = 1) {
       beep(880, 90);
       vibrate([40, 30, 40]);
 
+      queueAutoSave(blobToSend, sendName);
       const dataUrl = await blobToDataURL(blobToSend);
-      autoSaveToStorage(blobToSend, sendName);
       receiveFileCard({
         name: sendName,
         type: sendType,
@@ -928,11 +937,13 @@ async function triggerSendAnimationAndTransfer(batchIndex = 1, batchTotal = 1) {
 }
 
 async function sendFileInChunks(blob, name, type, batchIndex = 1, batchTotal = 1) {
+  const transferId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const totalBytes = blob.size;
   const totalChunks = Math.ceil(totalBytes / CHUNK_SIZE);
 
   conn.send({
     type: 'file-meta',
+    transferId,
     name,
     mime: type,
     size: totalBytes,
@@ -954,6 +965,7 @@ async function sendFileInChunks(blob, name, type, batchIndex = 1, batchTotal = 1
 
     conn.send({
       type: 'file-chunk',
+      transferId,
       index: chunkIndex,
       totalChunks,
       buffer: copy
@@ -973,22 +985,24 @@ async function sendFileInChunks(blob, name, type, batchIndex = 1, batchTotal = 1
     if (chunkIndex % 8 === 0) await new Promise(r => setTimeout(r, 0));
   }
 
-  conn.send({ type: 'file-done', name, size: totalBytes });
+  conn.send({ type: 'file-done', transferId, name, size: totalBytes });
   if (!isBatchSending) showToast('File sent successfully!', 'success');
 }
 
 function onFileMeta(meta) {
-  incoming = {
+  const transferId = meta.transferId || `${meta.name || 'file'}-${Date.now()}`;
+  const entry = {
+    transferId,
     name: meta.name || 'file',
     mime: meta.mime || 'application/octet-stream',
     size: meta.size || 0,
     totalChunks: meta.totalChunks || 0,
     chunks: new Array(meta.totalChunks || 0),
     receivedChunks: 0,
-    receivedBytes: 0,
     timestamp: meta.timestamp || formatTime(),
     progressEl: null
   };
+  incomingMap.set(transferId, entry);
 
   const card = document.createElement('div');
   card.className = 'glass-card rounded-3xl overflow-hidden border border-indigo-500/30';
@@ -999,7 +1013,7 @@ function onFileMeta(meta) {
           <i class="fa-solid fa-file-arrow-down"></i>
         </div>
         <div class="flex-1 min-w-0">
-          <p class="text-xs font-medium text-zinc-100 truncate">${meta.name || 'file'}</p>
+          <p class="text-xs font-medium text-zinc-100 truncate">${entry.name}</p>
           <p class="text-[11px] text-zinc-400">Receiving &amp; auto-saving... <span class="recv-pct">0%</span></p>
         </div>
       </div>
@@ -1012,7 +1026,7 @@ function onFileMeta(meta) {
   receivedSection.classList.remove('hidden');
   receivedSection.classList.add('flex');
 
-  incoming.progressEl = {
+  entry.progressEl = {
     card,
     pct: card.querySelector('.recv-pct'),
     fill: card.querySelector('.recv-fill')
@@ -1020,44 +1034,41 @@ function onFileMeta(meta) {
 }
 
 function onFileChunk(msg) {
-  if (!incoming) return;
-  const idx = msg.index;
-  const buf = msg.buffer;
-  if (!buf) return;
+  const entry = (msg.transferId && incomingMap.get(msg.transferId)) || Array.from(incomingMap.values()).pop();
+  if (!entry || !msg.buffer) return;
 
-  incoming.chunks[idx] = buf;
-  incoming.receivedChunks++;
-  incoming.receivedBytes += buf.byteLength || 0;
+  entry.chunks[msg.index] = msg.buffer;
+  entry.receivedChunks++;
 
-  const pct = incoming.totalChunks
-    ? Math.round((incoming.receivedChunks / incoming.totalChunks) * 100)
+  const pct = entry.totalChunks
+    ? Math.round((entry.receivedChunks / entry.totalChunks) * 100)
     : 0;
 
-  if (incoming.progressEl) {
-    incoming.progressEl.fill.style.width = pct + '%';
-    incoming.progressEl.pct.textContent = pct + '%';
+  if (entry.progressEl) {
+    entry.progressEl.fill.style.width = pct + '%';
+    entry.progressEl.pct.textContent = pct + '%';
   }
 }
 
-async function onFileDone() {
-  if (!incoming) return;
-  const inc = incoming;
-  incoming = null;
+async function onFileDone(msg) {
+  const entry = (msg && msg.transferId && incomingMap.get(msg.transferId)) || Array.from(incomingMap.values()).pop();
+  if (!entry) return;
+  incomingMap.delete(entry.transferId);
 
   try {
-    const blob = new Blob(inc.chunks, { type: inc.mime });
-    autoSaveToStorage(blob, inc.name);
+    const blob = new Blob(entry.chunks, { type: entry.mime });
+    queueAutoSave(blob, entry.name);
 
     const dataUrl = await blobToDataURL(blob);
 
-    if (inc.progressEl && inc.progressEl.card) inc.progressEl.card.remove();
+    if (entry.progressEl && entry.progressEl.card) entry.progressEl.card.remove();
 
     receiveFileCard({
-      name: inc.name,
-      type: inc.mime,
+      name: entry.name,
+      type: entry.mime,
       size: blob.size,
       dataUrl,
-      timestamp: inc.timestamp
+      timestamp: entry.timestamp
     });
     beep(660, 90);
     vibrate([40, 30, 40]);
@@ -1116,7 +1127,7 @@ function receiveFileCard({ name, type, size, dataUrl, timestamp }) {
   `;
 
   card.querySelector('.btn-save').addEventListener('click', () => {
-    autoSaveToStorage(dataUrl, name || 'file');
+    triggerDownload(dataUrl, name || 'file');
   });
 
   card.querySelector('.btn-copy').addEventListener('click', async () => {
