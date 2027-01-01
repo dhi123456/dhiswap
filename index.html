@@ -184,17 +184,31 @@ tailwind.config = {
   </div>
 
   <section class="flex flex-col gap-3">
-    <input type="file" id="file-input" accept="*/*" multiple class="hidden">
-    <label for="file-input" id="drop-zone"
-      class="glass rounded-3xl p-6 border-2 border-dashed border-white/15 hover:border-indigo-500/50 active:scale-[0.98] transition cursor-pointer flex flex-col items-center justify-center text-center gap-3 group">
-      <div class="w-14 h-14 rounded-2xl bg-indigo-500/15 text-indigo-400 group-hover:bg-indigo-500 group-hover:text-white flex items-center justify-center text-2xl transition duration-300 shadow-inner">
+    <input type="file" id="file-input" accept="image/*,video/*,.pdf,.zip,.rar,.7z,.doc,.docx,.xls,.xlsx,.txt" multiple class="hidden">
+    <input type="file" id="folder-input" webkitdirectory directory multiple class="hidden">
+
+    <div id="drop-zone"
+      class="glass rounded-3xl p-5 border-2 border-dashed border-white/15 hover:border-indigo-500/50 transition flex flex-col items-center justify-center text-center gap-3 group">
+      <div class="w-13 h-13 p-3.5 rounded-2xl bg-indigo-500/15 text-indigo-400 flex items-center justify-center text-2xl shadow-inner">
         <i class="fa-regular fa-images"></i>
       </div>
       <div>
-        <h2 class="font-semibold text-base text-zinc-100">Select Files to Swap (1–100+)</h2>
-        <p class="text-xs text-zinc-400 mt-0.5">Photos, videos, docs, ZIP — send in batch both ways</p>
+        <h2 class="font-semibold text-base text-zinc-100">Select Files to Swap (1–200+)</h2>
+        <p class="text-xs text-zinc-400 mt-0.5">Long-press in gallery on Android/iOS or pick a folder</p>
       </div>
-    </label>
+      <div class="flex flex-wrap justify-center gap-2 w-full mt-1">
+        <button type="button" onclick="openMultiPicker()"
+          class="flex-1 min-w-[140px] py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition">
+          <i class="fa-solid fa-images"></i>
+          <span>Multi Files / Photos</span>
+        </button>
+        <button type="button" onclick="openFolderPicker()"
+          class="py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 active:scale-95 text-zinc-200 text-xs font-semibold flex items-center justify-center gap-1.5 border border-white/15 transition">
+          <i class="fa-regular fa-folder-open"></i>
+          <span>Folder</span>
+        </button>
+      </div>
+    </div>
   </section>
 
   <section id="swipe-deck-section" class="hidden flex-col items-center gap-4 my-2">
@@ -267,12 +281,9 @@ tailwind.config = {
 </footer>
 
 <script>
-/* ============================================================
-   1. CONFIG & STATE
-   ============================================================ */
 const PEER_PREFIX = 'chhobi-swap-app-';
-const CHUNK_SIZE = 64 * 1024;        // 64KB per chunk
-const MAX_BUFFER = 1024 * 1024;      // 1MB backpressure threshold
+const CHUNK_SIZE = 64 * 1024;
+const MAX_BUFFER = 1024 * 1024;
 const IMAGE_MAX_DIM = 1280;
 const IMAGE_QUALITY = 0.78;
 const SWIPE_THRESHOLD = -110;
@@ -293,11 +304,8 @@ let isDragging = false;
 let startY = 0;
 let currentY = 0;
 
-let incoming = null; // { name, mime, size, totalChunks, chunks, receivedChunks, ... }
+let incoming = null;
 
-/* ============================================================
-   2. DOM HELPERS
-   ============================================================ */
 const $ = (id) => document.getElementById(id);
 
 const statusBadge = $('status-badge');
@@ -313,6 +321,7 @@ const peerCodeInput = $('peer-code-input');
 const connectBtn = $('connect-btn');
 
 const fileInput = $('file-input');
+const folderInput = $('folder-input');
 const dropZone = $('drop-zone');
 const swipeDeckSection = $('swipe-deck-section');
 const swipeCard = $('swipe-card');
@@ -333,9 +342,20 @@ const receivedSection = $('received-section');
 const receivedGallery = $('received-gallery');
 const receivedCountEl = $('received-count');
 
-/* ============================================================
-   3. UTILITIES
-   ============================================================ */
+function openMultiPicker() {
+  fileInput.setAttribute('multiple', 'multiple');
+  fileInput.value = '';
+  fileInput.click();
+}
+
+function openFolderPicker() {
+  folderInput.setAttribute('multiple', 'multiple');
+  folderInput.setAttribute('webkitdirectory', '');
+  folderInput.setAttribute('directory', '');
+  folderInput.value = '';
+  folderInput.click();
+}
+
 function showToast(message, type = 'info') {
   const container = $('toast-container');
   const toast = document.createElement('div');
@@ -430,9 +450,6 @@ function autoSaveToStorage(dataUrlOrBlob, filename) {
   }
 }
 
-/* ============================================================
-   4. PEERJS INIT & CONNECTION
-   ============================================================ */
 function generateRoomCode() {
   return Math.floor(1000 + Math.random() * 9000).toString();
 }
@@ -639,9 +656,6 @@ function shareLink() {
   }
 }
 
-/* ============================================================
-   5. FILE SELECTION (input + drag-drop, up to 100+ files)
-   ============================================================ */
 function enqueueFiles(files) {
   if (!files.length) return;
   const availableSlots = Math.max(0, MAX_BATCH_FILES - fileQueue.length);
@@ -658,6 +672,12 @@ function enqueueFiles(files) {
 fileInput.addEventListener('change', (e) => {
   const files = Array.from(e.target.files || []);
   fileInput.value = '';
+  enqueueFiles(files);
+});
+
+folderInput.addEventListener('change', (e) => {
+  const files = Array.from(e.target.files || []);
+  folderInput.value = '';
   enqueueFiles(files);
 });
 
@@ -694,7 +714,7 @@ function renderActiveCard() {
   swipeCardName.textContent = currentFile.name || 'File';
   swipeCardSize.textContent = formatBytes(currentFile.size);
   swipeCardQueue.textContent = fileQueue.length > 1
-    ? `${fileQueue.length} files queued (1–100+ batch ready)`
+    ? `${fileQueue.length} files queued (1–200 batch ready)`
     : '1 file ready';
 
   if (currentFile.type && currentFile.type.startsWith('image/')) {
@@ -721,9 +741,6 @@ function skipCurrentFile() {
   renderActiveCard();
 }
 
-/* ============================================================
-   6. SWIPE GESTURE
-   ============================================================ */
 swipeCard.addEventListener('touchstart', onDragStart, { passive: true });
 swipeCard.addEventListener('touchmove', onDragMove, { passive: false });
 swipeCard.addEventListener('touchend', onDragEnd);
@@ -763,9 +780,6 @@ function onDragEnd() {
   currentY = 0;
 }
 
-/* ============================================================
-   7. IMAGE COMPRESSION (only for images)
-   ============================================================ */
 function compressImage(file, maxWidth = IMAGE_MAX_DIM, quality = IMAGE_QUALITY) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -795,9 +809,6 @@ function compressImage(file, maxWidth = IMAGE_MAX_DIM, quality = IMAGE_QUALITY) 
   });
 }
 
-/* ============================================================
-   8. SEND — CHUNKED STREAMING & BATCH QUEUE
-   ============================================================ */
 function waitForBuffer() {
   return new Promise((resolve) => {
     const check = () => {
@@ -858,7 +869,7 @@ async function triggerSendAnimationAndTransfer(batchIndex = 1, batchTotal = 1) {
         blobToSend = compressed;
         sendType = 'image/jpeg';
         sendName = sendName.replace(/\.[^.]+$/, '') + '.jpg';
-      } catch (e) { /* keep original */ }
+      } catch (e) {}
     }
 
     sendProgressWrap.classList.remove('hidden');
@@ -966,9 +977,6 @@ async function sendFileInChunks(blob, name, type, batchIndex = 1, batchTotal = 1
   if (!isBatchSending) showToast('File sent successfully!', 'success');
 }
 
-/* ============================================================
-   9. RECEIVE — CHUNK REASSEMBLY + AUTO-SAVE TO STORAGE
-   ============================================================ */
 function onFileMeta(meta) {
   incoming = {
     name: meta.name || 'file',
@@ -1038,7 +1046,6 @@ async function onFileDone() {
 
   try {
     const blob = new Blob(inc.chunks, { type: inc.mime });
-    // Directly auto-save into device storage without asking for download click
     autoSaveToStorage(blob, inc.name);
 
     const dataUrl = await blobToDataURL(blob);
@@ -1060,9 +1067,6 @@ async function onFileDone() {
   }
 }
 
-/* ============================================================
-   10. RECEIVED FILE CARD
-   ============================================================ */
 function receiveFileCard({ name, type, size, dataUrl, timestamp }) {
   receivedSection.classList.remove('hidden');
   receivedSection.classList.add('flex');
@@ -1158,9 +1162,6 @@ function clearReceived() {
   receivedSection.classList.remove('flex');
 }
 
-/* ============================================================
-   11. BOOT
-   ============================================================ */
 window.addEventListener('DOMContentLoaded', initPeer);
 </script>
 </body>
